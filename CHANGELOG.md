@@ -26,6 +26,8 @@ Fixed:
 - `re-run-stale-effectful-nodes` now behaves the same in Clojure and ClojureScript: it re-runs the effects which are
   stale when it is called, and the effects which become stale during the call are re-run on the next call.
   Previously in ClojureScript, they could be re-run during the same call.
+- Reactivity bug: A running node is no longer marked as stale by a signal source it has not read yet during its run,
+  e.g. when reading a maybe-stale derived node. The bug meant that the node would re-run when not needed.
 
 ## 0.1.1
 

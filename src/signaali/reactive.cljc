@@ -114,6 +114,7 @@
                                 ^boolean has-side-effect
                                 ^boolean dispose-on-zero-signal-watchers
                                 ^:mutable status ;; possible values are :unset, :maybe-stale, :stale, :up-to-date
+                                ^:mutable ^boolean is-running
                                 ^:mutable maybe-signal-sources
                                 ^:mutable signal-sources
                                 ^:mutable signal-watchers
@@ -127,6 +128,7 @@
                                ^boolean has-side-effect
                                ^boolean dispose-on-zero-signal-watchers
                                ^:volatile-mutable status ;; possible values are :unset, :maybe-stale, :stale, :up-to-date
+                               ^:volatile-mutable is-running
                                ^:volatile-mutable maybe-signal-sources
                                ^:volatile-mutable signal-sources
                                ^:volatile-mutable signal-watchers
@@ -182,14 +184,22 @@
 
   IDeref
   (#?(:cljs -deref, :clj deref) [this]
+    ;; The node is brought up-to-date *before* the current run observer is registered as its watcher,
+    ;; so that a watcher which is running only gets notified by the signal sources it already read during its run.
+    (run-if-needed this)
     (when-some [^IRunObserver current-run-observer (get-current-run-observer)]
       (notify-deref-on-signal-source current-run-observer this))
-    (run-if-needed this)
     value)
 
   ISignalWatcher
   (notify-signal-watcher [this is-for-sure signal-source]
-    (case status
+    (case (if (and is-running
+                   (not (mut-set/contains? signal-sources signal-source)))
+            ;; While running, a notification from a signal source which was not read yet during this run is ignored:
+            ;; either it is read later in this run and its new value will be used,
+            ;; or it is not read and this node unsubscribes from it at the end of the run.
+            :ignored
+            status)
       (:unset :up-to-date)
       (do
         (when-not is-for-sure
@@ -251,24 +261,30 @@
           ;; Run the node.
           (set! status :up-to-date)
           (notify-lifecycle-event this :run)
-          (let [new-value (with-run-observer this run-fn)
-                new-value-replaces-old-value (or (nil? propagation-filter-fn)
-                                                 (propagation-filter-fn value new-value))]
-            (when new-value-replaces-old-value
-              (set! value new-value))
-            (when (= status :up-to-date)
-              (notify-lifecycle-event this status))
+          ;; Note: in Clojure, a mutable field can't be `set!` from a `try` in an expression position,
+          ;; as it gets compiled into a closure. This `try` is in a return position.
+          (set! is-running true)
+          (try
+            (let [new-value (with-run-observer this run-fn)
+                  new-value-replaces-old-value (or (nil? propagation-filter-fn)
+                                                   (propagation-filter-fn value new-value))]
+              (when new-value-replaces-old-value
+                (set! value new-value))
+              (when (= status :up-to-date)
+                (notify-lifecycle-event this status))
 
-            ;; Unsubscribe from the old signal sources which are no longer used.
-            (doseq [^ISignalSource old-signal-source old-signal-sources]
-              (when-not (mut-set/contains? signal-sources old-signal-source)
-                (remove-signal-watcher old-signal-source this)))
+              ;; Unsubscribe from the old signal sources which are no longer used.
+              (doseq [^ISignalSource old-signal-source old-signal-sources]
+                (when-not (mut-set/contains? signal-sources old-signal-source)
+                  (remove-signal-watcher old-signal-source this)))
 
-            (when (and new-value-replaces-old-value
-                       (some? propagation-filter-fn))
-              (doseq [signal-watcher signal-watchers]
-                (when (= (-get-status signal-watcher) :maybe-stale)
-                  (notify-signal-watcher signal-watcher true this)))))))))
+              (when (and new-value-replaces-old-value
+                         (some? propagation-filter-fn))
+                (doseq [signal-watcher signal-watchers]
+                  (when (= (-get-status signal-watcher) :maybe-stale)
+                    (notify-signal-watcher signal-watcher true this)))))
+            (finally
+              (set! is-running false)))))))
 
   IRunObserver
   (notify-deref-on-signal-source [this signal-source]
@@ -347,6 +363,7 @@
                                      (boolean has-side-effect)
                                      (boolean dispose-on-zero-signal-watchers)
                                      (if (contains? options :value) :up-to-date :unset) ;; status
+                                     false                                              ;; is-running
                                      (mut-set/make-mutable-object-set)                  ;; maybe-signal-sources
                                      (mut-set/make-mutable-object-set signal-sources)   ;; signal-sources
                                      (mut-set/make-mutable-object-set)                  ;; signal-watchers

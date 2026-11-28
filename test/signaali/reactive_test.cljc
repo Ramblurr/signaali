@@ -422,3 +422,23 @@
       (sr/re-run-stale-effectful-nodes)
       (is (= 4 @runs))
       (sr/dispose e))))
+
+(deftest run-fn-throwing-test
+  (testing "a node whose run-fn throws is still notified by its signal sources afterwards"
+    (let [a (sr/create-signal 1)
+          throw? (atom false)
+          n (sr/create-derived (fn []
+                                 (when @throw?
+                                   (throw (ex-info "boom" {})))
+                                 @a))]
+      (is (= 1 @n))
+
+      ;; n throws before reading a, but it is still subscribed to a from its previous run.
+      (reset! throw? true)
+      (reset! a 2)
+      (is (thrown? #?(:clj Exception :cljs :default) @n))
+
+      ;; n is notified by a again.
+      (reset! throw? false)
+      (reset! a 3)
+      (is (= 3 @n)))))
