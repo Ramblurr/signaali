@@ -64,6 +64,7 @@
   (-get-has-side-effect [this])
   (-get-higher-priority-nodes [this])
   (-set-value! [this new-value])
+  (-set-running! [this is-running])
   (-unsubscribe-from-all-signal-sources [this])
   (-run-on-clean-up-callbacks [this]))
 
@@ -82,6 +83,15 @@
 
 (defn get-current-run-observer []
   (mut-stack/peek run-observer-stack))
+
+(defn- run-node-fn
+  "Runs the run-fn of a node, flagging the node as running, even if run-fn throws."
+  [node run-fn]
+  (try
+    (-set-running! node true)
+    (with-run-observer node run-fn)
+    (finally
+      (-set-running! node false))))
 
 ;; ----------------------------------------------
 ;; Effects to re-run
@@ -120,6 +130,7 @@
                                 ^:mutable clean-up-callbacks
                                 ^:mutable dispose-callbacks
                                 ^:mutable higher-priority-nodes
+                                ^:mutable is-running
                                 metadata]
                          :clj [^:volatile-mutable value
                                run-fn
@@ -133,6 +144,7 @@
                                ^:volatile-mutable clean-up-callbacks
                                ^:volatile-mutable dispose-callbacks
                                ^:volatile-mutable higher-priority-nodes
+                               ^:volatile-mutable is-running
                                metadata])
   #?@(:cljs [ISwap
              (-swap! [this f]
@@ -182,14 +194,21 @@
 
   IDeref
   (#?(:cljs -deref, :clj deref) [this]
+    ;; The node is refreshed before being registered as a signal source of the current run observer,
+    ;; so that the notifications sent while refreshing are known to come from a source not read yet.
+    (run-if-needed this)
     (when-some [^IRunObserver current-run-observer (get-current-run-observer)]
       (notify-deref-on-signal-source current-run-observer this))
-    (run-if-needed this)
     value)
 
   ISignalWatcher
   (notify-signal-watcher [this is-for-sure signal-source]
-    (case status
+    ;; While this node is running, a notification from a signal source which was not read yet during this run
+    ;; is irrelevant, because the node will read the up-to-date value of that source when it gets to it.
+    ;; Taking it into account would wrongly mark this node as stale after its run.
+    (case (if (and is-running (not (mut-set/contains? signal-sources signal-source)))
+            :ignore
+            status)
       (:unset :up-to-date)
       (do
         (when-not is-for-sure
@@ -249,14 +268,16 @@
           (set! signal-sources (mut-set/make-mutable-object-set))
 
           ;; Run the node.
+          ;; The status is set before the run, so that the node can become `:stale` or `:maybe-stale` while running.
+          (set! status :up-to-date)
           (notify-lifecycle-event this :run)
-          (let [new-value (with-run-observer this run-fn)
+          (let [new-value (run-node-fn this run-fn)
                 new-value-replaces-old-value (or (nil? propagation-filter-fn)
                                                  (propagation-filter-fn value new-value))]
             (when new-value-replaces-old-value
               (set! value new-value))
-            (set! status :up-to-date)
-            (notify-lifecycle-event this status)
+            (when (= status :up-to-date)
+              (notify-lifecycle-event this status))
 
             ;; Unsubscribe from the old signal sources which are no longer used.
             (doseq [^ISignalSource old-signal-source old-signal-sources]
@@ -309,6 +330,7 @@
   (-get-has-side-effect [this] has-side-effect)
   (-get-higher-priority-nodes [this] higher-priority-nodes)
   (-set-value! [this new-value] (set! value new-value))
+  (-set-running! [this new-is-running] (set! is-running new-is-running))
 
   (-unsubscribe-from-all-signal-sources [this]
     (doseq [^ISignalSource signal-source signal-sources]
@@ -352,6 +374,7 @@
                                      nil                                                ;; clean-up-callbacks
                                      nil                                                ;; dispose-callbacks
                                      (mut-set/make-mutable-object-set)                  ;; higher-priority-nodes
+                                     false                                              ;; is-running
                                      metadata
                                      ,)]
     (doseq [^ISignalSource signal-source signal-sources]
@@ -370,17 +393,22 @@
 (defn unlist-stale-effectful-node [^ReactiveNode node]
   (mut-set/disj! stale-effectful-nodes node))
 
-(defn re-run-stale-effectful-nodes []
+(defn re-run-stale-effectful-nodes
+  "Re-runs the effectful nodes which are stale at the time this function is called.
+   The nodes which become stale again during this call (e.g. an effect writing into one of its own signal sources)
+   are re-run on the next call, unless they are needed earlier as a higher-priority node of a node run in this call."
+  []
   (let [run-nodes-in-order (fn run-this-first [^ReactiveNode node]
                              (when (mut-set/contains? stale-effectful-nodes node)
                                (run! run-this-first (-get-higher-priority-nodes node)))
                              ;; We need to check again, in case this node was disposed by a higher-priority node.
                              (when (mut-set/contains? stale-effectful-nodes node)
-                               (run-if-needed node)
-                               (mut-set/disj! stale-effectful-nodes node)))]
-    (run! run-nodes-in-order #?(:cljs stale-effectful-nodes
-                                ;; TODO: use Iterator.remove() instead of cloning.
-                                :clj (.clone stale-effectful-nodes)))))
+                               ;; Unlist the node before running it, so that
+                               ;; the node can enlist itself again during its run.
+                               (mut-set/disj! stale-effectful-nodes node)
+                               (run-if-needed node)))]
+    ;; Iterates on a snapshot, as stale-effectful-nodes is mutated during the iteration.
+    (run! run-nodes-in-order (into [] stale-effectful-nodes))))
 
 ;; ----------------------------------------------
 ;; Lifecycle callbacks registration
