@@ -433,3 +433,23 @@
       (sr/re-run-stale-effectful-nodes)
       (is (= 4 @runs))
       (sr/dispose e))))
+
+(deftest throwing-run-test
+  (testing "a disposed effect does not re-run from a signal source it stopped reading in a run which threw"
+    (let [runs (atom 0)
+          s (sr/create-state :ok)
+          a (sr/create-state 0)
+          e (sr/create-effect (fn []
+                                (swap! runs inc)
+                                (when (= :boom @s)
+                                  (throw (ex-info "boom" {})))
+                                @a))]
+      @e
+      (reset! s :boom)
+      (is (thrown? #?(:clj Exception :cljs js/Error) (sr/re-run-stale-effectful-nodes)))
+      (is (= 2 @runs))
+
+      (sr/dispose e)
+      (reset! a 1)
+      (sr/re-run-stale-effectful-nodes)
+      (is (= 2 @runs)))))

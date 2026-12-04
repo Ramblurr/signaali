@@ -256,18 +256,20 @@
           ;; Run the node.
           (set! status :up-to-date)
           (notify-lifecycle-event this :run)
-          (let [new-value (with-run-observer this run-fn)
+          (let [new-value (try
+                            (with-run-observer this run-fn)
+                            (finally
+                              ;; Unsubscribe from the old signal sources which are no longer used,
+                              ;; also when run-fn throws.
+                              (doseq [^ISignalSource old-signal-source old-signal-sources]
+                                (when-not (mut-set/contains? signal-sources old-signal-source)
+                                  (remove-signal-watcher old-signal-source this)))))
                 new-value-replaces-old-value (or (nil? propagation-filter-fn)
                                                  (propagation-filter-fn value new-value))]
             (when new-value-replaces-old-value
               (set! value new-value))
             (when (= status :up-to-date)
               (notify-lifecycle-event this status))
-
-            ;; Unsubscribe from the old signal sources which are no longer used.
-            (doseq [^ISignalSource old-signal-source old-signal-sources]
-              (when-not (mut-set/contains? signal-sources old-signal-source)
-                (remove-signal-watcher old-signal-source this)))
 
             (when (and new-value-replaces-old-value
                        (some? propagation-filter-fn))
