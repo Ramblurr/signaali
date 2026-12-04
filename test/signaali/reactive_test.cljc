@@ -514,4 +514,19 @@
       (is (= 3 @m))
       (reset! use-srcs false)
       (is (= "run" (message-thrown-by #(deref m))))
-      (is (= 2 @disposed)))))
+      (is (= 2 @disposed))))
+
+  (testing "when the propagation filter throws, the dropped signal source is still disposed"
+    (let [use-src (sr/create-state true)
+          src (sr/create-state :src)
+          disposed (atom 0)
+          m (sr/create-memo (fn [] (if @use-src @src :no-src))
+                            {:propagation-filter-fn (fn [_ new-value]
+                                                      (if (= :no-src new-value)
+                                                        (throw (ex-info "filter" {}))
+                                                        true))})]
+      (sr/add-on-dispose-callback src (fn [_] (swap! disposed inc)))
+      (is (= :src @m))
+      (reset! use-src false)
+      (is (= "filter" (message-thrown-by #(deref m))))
+      (is (= 1 @disposed)))))

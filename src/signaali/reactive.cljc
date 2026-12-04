@@ -289,8 +289,13 @@
                               ;; when run-fn throws. Its exception wins over theirs.
                               (unsubscribe-from-dropped-signal-sources this old-signal-sources signal-sources)
                               (throw e)))
-                new-value-replaces-old-value (or (nil? propagation-filter-fn)
-                                                 (propagation-filter-fn value new-value))]
+                new-value-replaces-old-value (try
+                                               (or (nil? propagation-filter-fn)
+                                                   (propagation-filter-fn value new-value))
+                                               (catch #?(:clj Throwable :cljs :default) e
+                                                 ;; A throwing filter must not leave the dropped signal sources subscribed.
+                                                 (unsubscribe-from-dropped-signal-sources this old-signal-sources signal-sources)
+                                                 (throw e)))]
             (when new-value-replaces-old-value
               (set! value new-value))
             (when (= status :up-to-date)
