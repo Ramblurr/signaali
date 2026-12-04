@@ -1,0 +1,9 @@
+{:paths ["src" "test"]
+ :tasks {test {:doc      "Run the CLJ tests under Babashka"
+               :requires ([clojure.test :as t])
+               :task     (let [test-nss '[signaali.mutable.set-test
+                                          signaali.mutable.stack-test
+                                          signaali.reactive-test]]
+                           (apply require test-nss)
+                           (let [{:keys [fail error]} (apply t/run-tests test-nss)]
+                             (System/exit (if (zero? (+ fail error)) 0 1))))}}}
