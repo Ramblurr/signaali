@@ -161,8 +161,13 @@
               (reset! this (f value a)))
             (swap [this ^IFn f ^Object a ^Object b]
               (reset! this (f value a b)))
-            (swap [this ^IFn f ^Object a ^Object b ^ISeq xs]
-              (reset! this (apply f value a b xs)))
+            ;; Works around sci's swap!, which passes the args after b spread instead of as one seq:
+            ;; https://github.com/babashka/sci/issues/1160
+            ;; Remove the :bb branch once a Babashka release fixes it.
+            #?(:bb (swap [this f a b & xs]
+                     (reset! this (apply f value a b xs)))
+               :clj (swap [this ^IFn f ^Object a ^Object b ^ISeq xs]
+                      (reset! this (apply f value a b xs))))
 
             ;; Intentionally not included.
             ;;(^boolean compareAndSet [this ^Object old-value, ^Object new-value]

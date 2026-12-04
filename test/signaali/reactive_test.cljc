@@ -21,6 +21,17 @@
       (swap! x inc)
       (is (= 6 @x)))))
 
+(deftest swap-with-extra-args-test
+  (testing "swap! passes the args after the 4th as a seq, like an atom"
+    (let [x (sr/create-signal {:items []})]
+      (swap! x update :items conj [:a :b])
+      (is (= [[:a :b]] (:items @x)))))
+
+  (testing "swap! passes several args after the 4th"
+    (let [x (sr/create-signal {:count 0})]
+      (swap! x update :count + 1 2)
+      (is (= 3 (:count @x))))))
+
 (deftest signal-test
   (testing "setting a signal to the same value makes its subscriptions dirty"
     (let [log (atom [])
