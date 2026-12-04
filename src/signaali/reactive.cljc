@@ -124,6 +124,14 @@
   (when (some? exception)
     (throw exception)))
 
+(defn- unsubscribe-from-dropped-signal-sources
+  "Unsubscribes the node from each old signal source missing from signal-sources, also after one throws.
+   Returns the first exception thrown, or nil."
+  [node old-signal-sources signal-sources]
+  (first-exception (for [^ISignalSource old-signal-source old-signal-sources
+                         :when (not (mut-set/contains? signal-sources old-signal-source))]
+                     #(remove-signal-watcher old-signal-source node))))
+
 ;; ----------------------------------------------
 
 (deftype ReactiveNode #?(:cljs [^:mutable value
@@ -276,18 +284,20 @@
           (notify-lifecycle-event this :run)
           (let [new-value (try
                             (with-run-observer this run-fn)
-                            (finally
-                              ;; Unsubscribe from the old signal sources which are no longer used,
-                              ;; also when run-fn throws.
-                              (doseq [^ISignalSource old-signal-source old-signal-sources]
-                                (when-not (mut-set/contains? signal-sources old-signal-source)
-                                  (remove-signal-watcher old-signal-source this)))))
+                            (catch #?(:clj Throwable :cljs :default) e
+                              ;; Also unsubscribe from the old signal sources which are no longer used
+                              ;; when run-fn throws. Its exception wins over theirs.
+                              (unsubscribe-from-dropped-signal-sources this old-signal-sources signal-sources)
+                              (throw e)))
                 new-value-replaces-old-value (or (nil? propagation-filter-fn)
                                                  (propagation-filter-fn value new-value))]
             (when new-value-replaces-old-value
               (set! value new-value))
             (when (= status :up-to-date)
               (notify-lifecycle-event this status))
+
+            ;; Unsubscribe from the old signal sources which are no longer used.
+            (throw-some (unsubscribe-from-dropped-signal-sources this old-signal-sources signal-sources))
 
             (when (and new-value-replaces-old-value
                        (some? propagation-filter-fn))

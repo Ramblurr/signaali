@@ -472,3 +472,46 @@
       (reset! s 2)
       (sr/re-run-stale-effectful-nodes)
       (is (= 1 @runs)))))
+
+(defn- message-thrown-by [f]
+  (try (f) nil (catch #?(:clj Exception :cljs :default) e (ex-message e))))
+
+(deftest dropped-signal-source-test
+  (testing "a dropped signal source is disposed after the node publishes its new value"
+    (let [use-src (sr/create-state true)
+          src (sr/create-state :src)
+          m (sr/create-memo (fn [] (if @use-src @src :no-src)))
+          seen-by-dispose (atom nil)]
+      (sr/add-on-dispose-callback src (fn [_] (reset! seen-by-dispose @m)))
+      (is (= :src @m))
+      (reset! use-src false)
+      (is (= :no-src @m))
+      (is (= :no-src @seen-by-dispose))))
+
+  (testing "a throwing dispose callback of a dropped signal source does not keep the old value"
+    (let [use-src (sr/create-state true)
+          src (sr/create-state :src)
+          m (sr/create-memo (fn [] (if @use-src @src :no-src)))]
+      (sr/add-on-dispose-callback src (fn [_] (throw (ex-info "dispose" {}))))
+      (is (= :src @m))
+      (reset! use-src false)
+      (is (= "dispose" (message-thrown-by #(deref m))))
+      (is (= :no-src @m))))
+
+  (testing "when a run throws, every dropped signal source is disposed and the run's exception escapes"
+    (let [use-srcs (sr/create-state true)
+          src-1 (sr/create-state 1)
+          src-2 (sr/create-state 2)
+          disposed (atom 0)
+          m (sr/create-memo (fn []
+                              (if @use-srcs
+                                (+ @src-1 @src-2)
+                                (throw (ex-info "run" {})))))]
+      (doseq [src [src-1 src-2]]
+        (sr/add-on-dispose-callback src (fn [_]
+                                          (swap! disposed inc)
+                                          (throw (ex-info "dispose" {})))))
+      (is (= 3 @m))
+      (reset! use-srcs false)
+      (is (= "run" (message-thrown-by #(deref m))))
+      (is (= 2 @disposed)))))
