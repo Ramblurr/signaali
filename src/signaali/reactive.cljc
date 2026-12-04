@@ -108,6 +108,24 @@
 
 ;; ----------------------------------------------
 
+(defn- first-exception
+  "Calls every thunk, also after one throws, and returns the first exception thrown, or nil."
+  [thunks]
+  (reduce (fn [exception thunk]
+            (try
+              (thunk)
+              exception
+              (catch #?(:clj Throwable :cljs :default) e
+                (or exception e))))
+          nil
+          thunks))
+
+(defn- throw-some [exception]
+  (when (some? exception)
+    (throw exception)))
+
+;; ----------------------------------------------
+
 (deftype ReactiveNode #?(:cljs [^:mutable value
                                 run-fn
                                 propagation-filter-fn
@@ -298,18 +316,19 @@
     (mut-stack/conj! dispose-callbacks callback))
 
   (dispose [this]
-    (-run-on-clean-up-callbacks this)
-    (notify-lifecycle-event this :dispose)
-    (-unsubscribe-from-all-signal-sources this)
-    (unlist-stale-effectful-node this)
-    (set! status :unset)
-    (mut-set/clear! higher-priority-nodes)
-
-    (when (some? dispose-callbacks)
-      (let [callbacks dispose-callbacks]
-        (set! dispose-callbacks nil)
-        (doseq [dispose-callback callbacks]
-          (dispose-callback this)))))
+    ;; Every step runs even when a callback throws, so that a disposed node never stays
+    ;; subscribed or scheduled. The first exception is rethrown at the end.
+    (let [exception (first-exception [#(-run-on-clean-up-callbacks this)
+                                      #(do (notify-lifecycle-event this :dispose)
+                                           (-unsubscribe-from-all-signal-sources this))])
+          callbacks dispose-callbacks]
+      (unlist-stale-effectful-node this)
+      (set! status :unset)
+      (mut-set/clear! higher-priority-nodes)
+      (set! dispose-callbacks nil)
+      (let [callback-exception (first-exception (for [dispose-callback callbacks]
+                                                  #(dispose-callback this)))]
+        (throw-some (or exception callback-exception)))))
 
   IReactiveNodeInternals
   (-get-status [this] status)
@@ -319,17 +338,17 @@
   (-set-value! [this new-value] (set! value new-value))
 
   (-unsubscribe-from-all-signal-sources [this]
-    (doseq [^ISignalSource signal-source signal-sources]
-      (remove-signal-watcher signal-source this))
-    (mut-set/clear! signal-sources))
+    (let [exception (first-exception (for [^ISignalSource signal-source signal-sources]
+                                       #(remove-signal-watcher signal-source this)))]
+      (mut-set/clear! signal-sources)
+      (throw-some exception)))
 
   (-run-on-clean-up-callbacks [this]
     (notify-lifecycle-event this :clean-up)
     (when (some? clean-up-callbacks)
       (let [callbacks clean-up-callbacks]
         (set! clean-up-callbacks nil)
-        (doseq [clean-up-callback (reverse callbacks)]
-          (clean-up-callback)))))
+        (throw-some (first-exception (reverse callbacks))))))
 
   ;; Babashka's deftype cannot implement IMeta.
   #?@(:bb []

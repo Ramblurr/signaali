@@ -453,3 +453,22 @@
       (reset! a 1)
       (sr/re-run-stale-effectful-nodes)
       (is (= 2 @runs)))))
+
+(deftest throwing-clean-up-test
+  (testing "dispose unsubscribes and unschedules a node and runs its dispose callbacks when a clean-up callback throws"
+    (let [runs (atom 0)
+          disposed (atom 0)
+          s (sr/create-state 0)
+          e (sr/create-effect (fn []
+                                (swap! runs inc)
+                                @s
+                                (sr/on-clean-up #(throw (ex-info "clean-up" {})))))]
+      (sr/add-on-dispose-callback e (fn [_] (swap! disposed inc)))
+      @e
+      (reset! s 1)
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"clean-up" (sr/dispose e)))
+      (is (= 1 @disposed))
+      (sr/re-run-stale-effectful-nodes)
+      (reset! s 2)
+      (sr/re-run-stale-effectful-nodes)
+      (is (= 1 @runs)))))
