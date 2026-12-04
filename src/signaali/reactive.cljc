@@ -156,13 +156,13 @@
 
       :clj [IAtom
             (swap [this ^IFn f]
-              (.reset this (f value)))
+              (reset! this (f value)))
             (swap [this ^IFn f ^Object a]
-              (.reset this (f value a)))
+              (reset! this (f value a)))
             (swap [this ^IFn f ^Object a ^Object b]
-              (.reset this (f value a b)))
+              (reset! this (f value a b)))
             (swap [this ^IFn f ^Object a ^Object b ^ISeq xs]
-              (.reset this (apply f value a b xs)))
+              (reset! this (apply f value a b xs)))
 
             ;; Intentionally not included.
             ;;(^boolean compareAndSet [this ^Object old-value, ^Object new-value]
@@ -324,9 +324,11 @@
         (doseq [clean-up-callback (reverse callbacks)]
           (clean-up-callback)))))
 
-  IMeta
-  (#?(:cljs -meta, :clj meta) [this]
-    metadata)
+  ;; Babashka's deftype cannot implement IMeta.
+  #?@(:bb []
+      :default [IMeta
+                (#?(:cljs -meta, :clj meta) [this]
+                  metadata)])
 
   ,)
 
